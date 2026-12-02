@@ -16,6 +16,8 @@ struct SettingsView: View {
     @State private var editedShare: ShareConfiguration?
     @State private var sharePendingRemoval: ShareConfiguration?
     @State private var isAddingShare = false
+    @State private var isAddingRange = false
+    @State private var aliasResult: String?
     @State private var launchesAtLogin = SMAppService.mainApp.status == .enabled
     @AppStorage("addShareRequested") private var addShareRequested = false
 
@@ -64,6 +66,8 @@ struct SettingsView: View {
                         isAddingShare = true
                     }
                     .buttonStyle(.glassProminent)
+                    addRangeButton
+                        .buttonStyle(.glass)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -79,6 +83,7 @@ struct SettingsView: View {
                             unmount: { manager.unmount(share) },
                             open: { manager.openInFinder(share) },
                             favorite: { manager.restoreFinderFavorite(share) },
+                            createAlias: { createFinderAliases(for: [share]) },
                             edit: { editedShare = share },
                             toggle: { manager.setEnabled(!share.isEnabled, for: share) },
                             setAutoMount: { manager.setAutoMount($0, for: share) },
@@ -97,10 +102,18 @@ struct SettingsView: View {
                         })
                     }
                     Section {
-                        Button {
-                            isAddingShare = true
-                        } label: {
-                            Label("Add Share", systemImage: "plus")
+                        HStack {
+                            Button {
+                                isAddingShare = true
+                            } label: {
+                                Label("Add Share", systemImage: "plus")
+                            }
+                            addRangeButton
+                            Spacer()
+                            Button("Create Finder Aliases…") {
+                                createFinderAliases(for: manager.shares)
+                            }
+                            .disabled(!manager.shares.contains { manager.state(for: $0) == .mounted })
                         }
                         .buttonStyle(.glass)
                     } footer: {
@@ -129,6 +142,17 @@ struct SettingsView: View {
             }
         } message: {
             Text("The configuration and stored Keychain password for \"\(sharePendingRemoval?.name ?? "")\" will be removed.")
+        }
+        .alert(
+            "Finder Aliases",
+            isPresented: Binding(
+                get: { aliasResult != nil },
+                set: { if !$0 { aliasResult = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(aliasResult ?? "")
         }
         .sheet(item: $editedShare) { share in
             ShareEditorView(
@@ -165,6 +189,52 @@ struct SettingsView: View {
                 try manager.saveShare(share, password: password)
             }
         }
+        .sheet(isPresented: $isAddingRange) {
+            ShareRangeEditorView { shares, password in
+                try manager.saveNewShares(shares, password: password)
+            }
+        }
+    }
+
+    private var addRangeButton: some View {
+        Button {
+            isAddingRange = true
+        } label: {
+            Label("Add IP Range…", systemImage: "plus.rectangle.on.rectangle")
+        }
+    }
+
+    private func createFinderAliases(for shares: [ShareConfiguration]) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a Folder for Finder Aliases"
+        panel.message = "Each mounted share gets an alias with its ShareBeacon display name."
+        panel.prompt = "Create Aliases"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let directory = panel.url else { return }
+
+        var created = 0
+        var unmounted = 0
+        var errors: [String] = []
+        for share in shares {
+            guard let mountedURL = manager.mountedURL(for: share) else {
+                unmounted += 1
+                continue
+            }
+            do {
+                _ = try FinderAliasWriter.createAlias(to: mountedURL, in: directory, named: share.name)
+                created += 1
+            } catch {
+                errors.append("\(share.name) — \(error.localizedDescription)")
+            }
+        }
+
+        var summary = ["Aliases created: \(created)."]
+        if unmounted > 0 { summary.append("Shares skipped because they weren’t mounted: \(unmounted).") }
+        summary.append(contentsOf: errors.prefix(3))
+        if errors.count > 3 { summary.append("Additional shares with errors: \(errors.count - 3).") }
+        aliasResult = summary.joined(separator: "\n")
     }
 
     private var generalTab: some View {
@@ -271,6 +341,7 @@ private struct ShareSettingsRow: View {
     let unmount: () -> Void
     let open: () -> Void
     let favorite: () -> Void
+    let createAlias: () -> Void
     let edit: () -> Void
     let toggle: () -> Void
     let setAutoMount: (Bool) -> Void
@@ -355,6 +426,8 @@ private struct ShareSettingsRow: View {
                             .disabled(state != .mounted)
                         Button("Add to Finder Favorites", action: favorite)
                             .disabled(state != .mounted)
+                        Button("Create Finder Alias…", action: createAlias)
+                            .disabled(state != .mounted)
                         Divider()
                         Button("Edit…", action: edit)
                         Button("Remove…", role: .destructive, action: remove)
@@ -400,6 +473,115 @@ private struct ShareSettingsRow: View {
         case .failed: return .red
         case .waitingForNetwork, .mounting, .unmounting: return .orange
         case .disabled, .unmounted: return .secondary
+        }
+    }
+}
+
+private struct ShareRangeEditorView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var range = ShareRangeConfiguration()
+    @State private var password = ""
+    @State private var favoritePreference = FinderFavoritePreference.followGeneral
+    @State private var saveError: String?
+    let onSave: ([ShareConfiguration], String) throws -> Void
+
+    var body: some View {
+        let plan = Result { try range.shares() }
+
+        VStack(spacing: 0) {
+            Form {
+                Section("SMB Shares") {
+                    TextField("First IPv4 address", text: $range.firstAddress, prompt: Text("192.168.1.20"))
+                    TextField("Last IPv4 address", text: $range.lastAddress, prompt: Text("192.168.1.31"))
+                    TextField("Share name", text: $range.shareName)
+                    TextField("Username", text: $range.username)
+                        .textContentType(.username)
+                    SecureField("Password", text: $password)
+                        .textContentType(.password)
+                    Text("ShareBeacon saves this password in your login Keychain for each new share.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Names and Mounts") {
+                    TextField("Name prefix", text: $range.namePrefix, prompt: Text("Recorder"))
+                    TextField("First number", text: $range.firstNumber)
+                    TextField("Mount folder", text: $range.mountRoot)
+                    Toggle("Mount automatically when available", isOn: $range.autoMount)
+                    Picker("Finder favorite", selection: $favoritePreference) {
+                        Text("Follow General").tag(FinderFavoritePreference.followGeneral)
+                        Text("Always").tag(FinderFavoritePreference.always)
+                        Text("Never").tag(FinderFavoritePreference.never)
+                    }
+                }
+
+                switch plan {
+                case .success(let shares):
+                    Section("Preview · \(shares.count) \(shares.count == 1 ? "share" : "shares")") {
+                        if let first = shares.first {
+                            previewRow(first)
+                        }
+                        if let last = shares.last, shares.count > 1 {
+                            previewRow(last)
+                        }
+                    }
+                case .failure(let error):
+                    if !range.firstAddress.isEmpty, !range.lastAddress.isEmpty,
+                       !range.shareName.isEmpty, !range.namePrefix.isEmpty {
+                        Text(error.localizedDescription)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                if let saveError {
+                    Text(saveError)
+                        .foregroundStyle(.red)
+                }
+            }
+            .formStyle(.grouped)
+
+            GlassEffectContainer(spacing: 12) {
+                HStack {
+                    Button("Cancel") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+
+                    Spacer()
+
+                    Button("Add Shares") { save(plan) }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
+                        .disabled((try? plan.get()) == nil || password.isEmpty ||
+                            range.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(12)
+                .glassEffect(.regular, in: .rect(cornerRadius: 12))
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+        }
+        .frame(width: 580, height: 650)
+    }
+
+    private func previewRow(_ share: ShareConfiguration) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent(share.name, value: "smb://\(share.host)/\(share.shareName)")
+            Text(share.normalizedMountPoint)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func save(_ plan: Result<[ShareConfiguration], Error>) {
+        do {
+            let shares = try plan.get().map { share in
+                var share = share
+                share.favoritePreference = favoritePreference
+                return share
+            }
+            try onSave(shares, password)
+            dismiss()
+        } catch {
+            saveError = error.localizedDescription
         }
     }
 }

@@ -218,6 +218,82 @@ struct ShareConfiguration: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+struct ShareRangeConfiguration: Sendable {
+    var firstAddress = ""
+    var lastAddress = ""
+    var shareName = ""
+    var namePrefix = ""
+    var firstNumber = "1"
+    var mountRoot = "~/Volumes"
+    var username = ""
+    var autoMount = true
+
+    private static let maximumShareCount = 256
+
+    func shares() throws -> [ShareConfiguration] {
+        guard let first = Self.addressNumber(firstAddress), let last = Self.addressNumber(lastAddress) else {
+            throw ShareBeaconError.invalidConfiguration("Enter both IPv4 addresses in dotted-decimal form.")
+        }
+        guard first <= last else {
+            throw ShareBeaconError.invalidConfiguration("The last address must come after or match the first address.")
+        }
+        let count = Int(last - first) + 1
+        guard count <= Self.maximumShareCount else {
+            throw ShareBeaconError.invalidConfiguration("Add at most \(Self.maximumShareCount) shares at a time.")
+        }
+
+        let prefix = namePrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let invalidNameCharacters = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/"))
+        guard !prefix.isEmpty, prefix.rangeOfCharacter(from: invalidNameCharacters) == nil else {
+            throw ShareBeaconError.invalidConfiguration("Enter a name prefix that can be used in a folder name.")
+        }
+        guard let startNumber = Int(firstNumber.trimmingCharacters(in: .whitespacesAndNewlines)),
+              startNumber >= 0,
+              startNumber <= Int.max - (count - 1) else {
+            throw ShareBeaconError.invalidConfiguration("Enter a non-negative starting number that fits the range.")
+        }
+
+        let root = mountRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (root.hasPrefix("/") || root == "~" || root.hasPrefix("~/")),
+              root.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw ShareBeaconError.invalidConfiguration("Enter an absolute mount folder or a folder starting with ~/.")
+        }
+        let mountDirectory = root.hasSuffix("/") ? root : root + "/"
+
+        let smbShare = shareName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !smbShare.isEmpty, smbShare.rangeOfCharacter(from: invalidNameCharacters) == nil else {
+            throw ShareBeaconError.invalidConfiguration("Enter a single SMB share name, such as media.")
+        }
+        let smbUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let shares = (0..<count).map { offset in
+            let name = "\(prefix) \(startNumber + offset)"
+            return ShareConfiguration(
+                name: name,
+                host: Self.addressString(first + UInt32(offset)),
+                shareName: smbShare,
+                username: smbUsername,
+                mountPoint: mountDirectory + name,
+                isEnabled: true,
+                autoMount: autoMount
+            )
+        }
+        try ShareConfiguration.validate(shares)
+        return shares
+    }
+
+    private static func addressNumber(_ value: String) -> UInt32? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let address = IPv4Address(trimmed) else { return nil }
+        let number: UInt32 = address.rawValue.reduce(0) { ($0 << 8) | UInt32($1) }
+        return addressString(number) == trimmed ? number : nil
+    }
+
+    private static func addressString(_ value: UInt32) -> String {
+        [24, 16, 8, 0].map { String((value >> $0) & 255) }.joined(separator: ".")
+    }
+}
+
 /// Keeps the suggested mount point in step with the share name while the user
 /// is still typing, without ever overwriting a value they entered themselves.
 ///
@@ -447,6 +523,7 @@ struct MountTable: Sendable {
 
 protocol CredentialStoring: Sendable {
     func save(password: String, for share: ShareConfiguration) throws
+    func add(password: String, for share: ShareConfiguration) throws
     func password(for share: ShareConfiguration) throws -> String?
     func hasPassword(for share: ShareConfiguration) -> Bool
     func deletePassword(for share: ShareConfiguration) throws
@@ -472,23 +549,29 @@ final class KeychainCredentialStore: CredentialStoring, @unchecked Sendable {
         try save(password: password, account: share.credentialAccount)
     }
 
+    func add(password: String, for share: ShareConfiguration) throws {
+        try save(password: password, account: share.credentialAccount, replacingExisting: false)
+    }
+
     func saveSharedCredential(_ credential: SharedCredential, password: String) throws {
         try save(password: password, account: credential.account)
     }
 
-    private func save(password: String, account: String) throws {
+    private func save(password: String, account: String, replacingExisting: Bool = true) throws {
         var lookup = query(account: account)
         let attributes: [String: Any] = [
             kSecValueData as String: Data(password.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
         ]
 
-        let updateStatus = SecItemUpdate(lookup as CFDictionary, attributes as CFDictionary)
-        if updateStatus == errSecSuccess {
-            return
-        }
-        guard updateStatus == errSecItemNotFound else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(updateStatus))
+        if replacingExisting {
+            let updateStatus = SecItemUpdate(lookup as CFDictionary, attributes as CFDictionary)
+            if updateStatus == errSecSuccess {
+                return
+            }
+            guard updateStatus == errSecItemNotFound else {
+                throw NSError(domain: NSOSStatusErrorDomain, code: Int(updateStatus))
+            }
         }
 
         attributes.forEach { lookup[$0.key] = $0.value }

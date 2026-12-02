@@ -5,6 +5,94 @@ import Testing
 
 @Suite("ShareBeacon core")
 struct ShareBeaconCoreTests {
+    @Test("range creates distinct shares and mount folders")
+    func rangeCreatesDistinctShares() throws {
+        let configuration = ShareRangeConfiguration(
+            firstAddress: " 192.0.2.201 ",
+            lastAddress: "192.0.2.203",
+            shareName: " media ",
+            namePrefix: " Recorder ",
+            firstNumber: "7",
+            username: " reader "
+        )
+
+        let shares = try configuration.shares()
+        let names = (7...9).map { "Recorder \($0)" }
+
+        #expect(shares.map(\.host) == (201...203).map { "192.0.2.\($0)" })
+        #expect(shares.map(\.name) == names)
+        #expect(shares.map(\.mountPoint) == names.map { "~/Volumes/\($0)" })
+        #expect(shares.allSatisfy { $0.shareName == "media" && $0.username == "reader" })
+        #expect(shares.allSatisfy { $0.isEnabled && $0.autoMount })
+        #expect(Set(shares.map(\.credentialAccount)).count == shares.count)
+    }
+
+    @Test("range accepts octet boundaries and a custom mount folder")
+    func rangeAcceptsOctetBoundaries() throws {
+        let configuration = ShareRangeConfiguration(
+            firstAddress: "192.0.2.255",
+            lastAddress: "192.0.3.0",
+            shareName: "Team Data",
+            namePrefix: "Camera",
+            mountRoot: "/Volumes/Studio/",
+            autoMount: false
+        )
+
+        let shares = try configuration.shares()
+
+        #expect(shares.map(\.host) == ["192.0.2.255", "192.0.3.0"])
+        #expect(shares.map(\.mountPoint) == ["/Volumes/Studio/Camera 1", "/Volumes/Studio/Camera 2"])
+        #expect(shares.allSatisfy { !$0.autoMount })
+    }
+
+    @Test(
+        "range rejects malformed, reversed, and oversized bounds",
+        arguments: [
+            ("192.0.2.256", "192.0.2.255"),
+            ("192.0.2", "192.0.2.203"),
+            ("192.0.2.010", "192.0.2.203"),
+            ("192.0.2.203", "192.0.2.201"),
+            ("192.0.2.0", "192.0.3.0")
+        ]
+    )
+    func rangeRejectsInvalidBounds(first: String, last: String) {
+        let configuration = ShareRangeConfiguration(
+            firstAddress: first,
+            lastAddress: last,
+            shareName: "media",
+            namePrefix: "Recorder"
+        )
+
+        #expect(throws: ShareBeaconError.self) {
+            try configuration.shares()
+        }
+    }
+
+    @Test("range rejects invalid share names, mount folders, labels, and numbers")
+    func rangeRejectsInvalidInputs() {
+        let configuration = ShareRangeConfiguration(
+            firstAddress: "192.0.2.201",
+            lastAddress: "192.0.2.202",
+            shareName: "media",
+            namePrefix: "Recorder"
+        )
+        var invalid = configuration
+        invalid.shareName = "media/subfolder"
+        #expect(throws: ShareBeaconError.self) { try invalid.shares() }
+
+        invalid = configuration
+        invalid.mountRoot = "Volumes"
+        #expect(throws: ShareBeaconError.self) { try invalid.shares() }
+
+        invalid = configuration
+        invalid.namePrefix = "../Deck"
+        #expect(throws: ShareBeaconError.self) { try invalid.shares() }
+
+        invalid = configuration
+        invalid.firstNumber = String(Int.max)
+        #expect(throws: ShareBeaconError.self) { try invalid.shares() }
+    }
+
     @Test("configuration encoding never contains a password")
     func configurationEncodingNeverContainsPassword() throws {
         let share = ShareConfiguration(

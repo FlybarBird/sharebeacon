@@ -198,7 +198,7 @@ final class SMBShareManager: NSObject {
             try credentialStore.save(password: password, for: share)
         }
 
-        shares = updated.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        shares = updated.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         saveShares()
         states[share.id] = share.isEnabled ? .unmounted : .disabled
         appendLog("Saved configuration for \(share.name).")
@@ -216,6 +216,69 @@ final class SMBShareManager: NSObject {
             unmount(existing, thenMount: share.isEnabled && share.autoMount ? share : nil)
         } else if share.isEnabled && share.autoMount {
             mount(share)
+        }
+    }
+
+    func saveNewShares(_ newShares: [ShareConfiguration], password: String?) throws {
+        guard !newShares.isEmpty else {
+            throw ShareBeaconError.invalidConfiguration("Enter at least one SMB share.")
+        }
+
+        let updated = (shares + newShares).sorted {
+            $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+        try ShareConfiguration.validate(updated)
+
+        var endpoints = Set(shares.map { endpointKey(for: $0) })
+        for share in newShares {
+            guard share.sharedCredential == nil else {
+                throw ShareBeaconError.invalidConfiguration("New batch shares must use individual credentials.")
+            }
+            guard endpoints.insert(endpointKey(for: share)).inserted else {
+                throw ShareBeaconError.invalidConfiguration(
+                    "The SMB share \(share.shareName) on \(share.host) is already configured."
+                )
+            }
+        }
+
+        let encoded = try JSONEncoder().encode(updated)
+        if let password, !password.isEmpty {
+            try addBatchPasswords(password, for: newShares)
+        }
+
+        defaults.set(encoded, forKey: saveKey)
+        shares = updated
+        for share in newShares {
+            states[share.id] = share.isEnabled ? .unmounted : .disabled
+            if share.isEnabled && share.autoMount {
+                mount(share)
+            }
+        }
+        appendLog("Added \(newShares.count) shares.")
+    }
+
+    private func endpointKey(for share: ShareConfiguration) -> [String] {
+        [share.host, share.shareName].map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+    }
+
+    private func addBatchPasswords(_ password: String, for newShares: [ShareConfiguration]) throws {
+        var inserted: [ShareConfiguration] = []
+        do {
+            for share in newShares {
+                try credentialStore.add(password: password, for: share)
+                inserted.append(share)
+            }
+        } catch {
+            for share in inserted {
+                do {
+                    try credentialStore.deletePassword(for: share)
+                } catch {
+                    appendLog("Could not roll back the Keychain item for \(share.name).", level: .warning)
+                }
+            }
+            throw error
         }
     }
 
@@ -657,6 +720,11 @@ final class SMBShareManager: NSObject {
         adoptedMountPoints[share.id] ?? share.normalizedMountPoint
     }
 
+    func mountedURL(for share: ShareConfiguration) -> URL? {
+        MountTable.current().mountPoint(host: share.host, share: share.shareName)
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
     func mount(_ share: ShareConfiguration, explicit: Bool = false) {
         manuallyUnmounted.remove(share.id)
         guard share.isEnabled, operations[share.id] == nil else { return }
@@ -748,7 +816,7 @@ final class SMBShareManager: NSObject {
                     appendLog("Restored Finder favorite for \(share.name).")
                 }
             } catch {
-                if let existingPoint = MountTable.current().mountPoint(forShareNamed: share.shareName) {
+                if let existingPoint = MountTable.current().mountPoint(host: share.host, share: share.shareName) {
                     let configuredPoint = share.normalizedMountPoint
                     adoptedMountPoints[share.id] = existingPoint == configuredPoint ? nil : existingPoint
                     states[share.id] = .mounted

@@ -9,6 +9,7 @@ reconnects.
 ## Features
 
 - Multiple independently configured SMB shares
+- Batch setup for a contiguous IPv4 range with numbered display names and mount folders
 - Per-share automatic reconnect or on-demand mounting
 - Shared Keychain credentials reused across shares
 - Serialized mount operations and endpoint readiness checks
@@ -20,6 +21,7 @@ reconnects.
 - Settings window with Shares, General, and Log tabs (live log with level filter)
 - Finder sidebar favorite repair with a safe no-op fallback
 - Per-share Finder favorite preference with a general default and per-share override
+- Named Finder aliases for mounted shares, saved to a folder you choose
 - Menu-bar panel with link, free space, health and per-host traffic
 - Cable move and automatic, non-destructive repair of unresponsive shares
 - Liquid Glass controls via the macOS 26 and 27 design system
@@ -29,6 +31,8 @@ reconnects.
 
 ShareBeacon requires macOS 26 or newer. Releases are signed with a Developer
 ID certificate, notarized by Apple, and distributed through GitHub Releases.
+Build this branch from source to use its batch setup and Finder alias tools.
+The downloads below are for upstream ShareBeacon.
 
 ### Homebrew
 
@@ -59,6 +63,11 @@ checksum, unzip, and move `ShareBeacon.app` to your Applications folder.
 New shares use a user-owned `~/Volumes/<share-name>` mount point by default, so
 ShareBeacon can create it without elevated privileges. Custom mount points,
 including `/Volumes/<share-name>`, can be selected when needed.
+
+In **Settings → Shares → Add IP Range**, enter the first and last IPv4 addresses,
+the common SMB share and login, and the name prefix and starting number. Preview
+the generated names and mount paths before adding the shares. ShareBeacon saves
+the password for each new share in the login Keychain.
 
 ## Versioning
 
@@ -115,6 +124,11 @@ To create a favorite initially, configure and save the share, mount it, then
 choose **Add to Finder Favorites** from that share's menu. ShareBeacon also
 attempts this automatically after every successful reconnect. If Finder does
 not refresh immediately, relaunch Finder once.
+
+Use **Create Finder Alias** from a mounted share’s menu or **Create Finder
+Aliases** from Settings to save shortcuts with the shares’ display names.
+Choose Desktop to put them there. Existing files are preserved, and macOS
+continues to use the server’s SMB share name for the volume itself.
 
 Each share carries a **Finder favorite** preference of Follow General, Always
 or Never, and the general setting in the General tab decides what Follow

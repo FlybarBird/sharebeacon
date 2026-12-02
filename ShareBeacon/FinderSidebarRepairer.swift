@@ -1,4 +1,5 @@
 @preconcurrency import CoreServices
+import Darwin
 import Foundation
 
 enum SnapshotFailure: Error {
@@ -113,5 +114,73 @@ struct FinderSidebarRepairer: FinderSidebarRepairing {
         let resolved = LSSharedFileListItemCopyResolvedURL(item, 0, &error)?
             .takeUnretainedValue() as URL?
         return resolved?.standardizedFileURL.path
+    }
+}
+
+enum FinderAliasWriter {
+    private enum CreationError: LocalizedError {
+        case invalidName
+        case invalidLocation
+        case destinationExists(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidName:
+                "Enter a valid Finder alias name without slashes, colons, or control characters."
+            case .invalidLocation:
+                "Choose a folder on the file system for the Finder alias."
+            case .destinationExists(let filename):
+                "An item named “\(filename)” already exists in the selected folder."
+            }
+        }
+    }
+
+    static func createAlias(to mountPoint: URL, in directory: URL, named name: String) throws -> URL {
+        let forbiddenCharacters = CharacterSet(charactersIn: "/:").union(.controlCharacters)
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              name != ".", name != "..",
+              name.rangeOfCharacter(from: forbiddenCharacters) == nil else {
+            throw CreationError.invalidName
+        }
+        guard mountPoint.isFileURL, directory.isFileURL else {
+            throw CreationError.invalidLocation
+        }
+
+        let destination = directory.appendingPathComponent("\(name).alias", isDirectory: false)
+        let bookmark = try mountPoint.bookmarkData(
+            options: .suitableForBookmarkFile,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        let stagingDirectory = directory.appendingPathComponent(
+            ".sharebeacon-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(
+            at: stagingDirectory,
+            withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700]
+        )
+        var stagedAlias = stagingDirectory.appendingPathComponent("shortcut.alias", isDirectory: false)
+        defer {
+            _ = unlink(stagedAlias.path)
+            _ = rmdir(stagingDirectory.path)
+        }
+        try URL.writeBookmarkData(bookmark, to: stagedAlias)
+        var finderAttributes = URLResourceValues()
+        finderAttributes.hasHiddenExtension = true
+        try? stagedAlias.setResourceValues(finderAttributes)
+
+        // Publish the completed alias atomically without replacing any existing item.
+        guard renamex_np(stagedAlias.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+            let code = errno
+            if code == EEXIST {
+                throw CreationError.destinationExists(destination.lastPathComponent)
+            }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [
+                NSFilePathErrorKey: destination.path
+            ])
+        }
+        return destination
     }
 }
