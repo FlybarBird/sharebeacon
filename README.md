@@ -130,6 +130,15 @@ Aliases** from Settings to save shortcuts with the shares’ display names.
 Choose Desktop to put them there. Existing files are preserved, and macOS
 continues to use the server’s SMB share name for the volume itself.
 
+### Named volume pilot
+
+For apps that only accept mounted volumes, `scripts/start-named-volume.sh`
+can expose an existing SMB mount as a separate, read-only volume with a custom
+name. Use rclone 1.76.0 and run the script with the SMB mount path and the
+desired volume name. It uses a localhost NFS connection and runs in the
+foreground. Test that your app lists the named volume and can read the expected
+files. Use the displayed unmount command after closing files on the volume.
+
 Each share carries a **Finder favorite** preference of Follow General, Always
 or Never, and the general setting in the General tab decides what Follow
 General means. Setting a share to Always or Never overrides that default. The
